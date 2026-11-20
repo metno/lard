@@ -32,3 +32,4 @@ tower-http.workspace = true
 http.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
+itertools.workspace = true
