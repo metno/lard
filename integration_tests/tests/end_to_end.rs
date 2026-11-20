@@ -1,7 +1,7 @@
 pub mod common;
 use common::{
-    /*aggregations,*/ calculations, e2e_test_setup, from_to_time, idf_event, legacy, next,
-    oidc, patchwork, time_resolution, windrose,
+    aggregations, calculations, e2e_test_setup, from_to_time, idf_event, legacy, next, oidc,
+    patchwork, time_resolution, windrose,
 };
 
 #[tokio::test]
@@ -46,7 +46,7 @@ async fn test_end_to_end() {
         calculations::ensure_calculations_available(),
         calculations::ensure_calculations_specific_humidity(),
         // FIXME: still broken. looks like the test cases are wrong
-        //aggregations::ensure_aggregations(),
+        aggregations::ensure_aggregations(),
         oidc::ensure_oidc_auth(),
         idf_event::ensure_idf_event_available(),
         idf_event::ensure_idf_event(),

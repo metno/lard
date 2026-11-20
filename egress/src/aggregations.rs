@@ -17,8 +17,9 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-use chrono::{DateTime, Duration, NaiveTime, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
 use futures::{StreamExt, stream::FuturesOrdered};
+use itertools::Itertools;
 use pg_interval::Interval;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
@@ -102,6 +103,28 @@ impl AggregationType {
             AggregationType::Sum => "sum",
         }
     }
+
+    fn reduce(&self, values: impl Iterator<Item = Option<f64>>) -> Option<(f64, usize)> {
+        let mut acc: Option<f64> = None;
+        let mut count = 0;
+
+        // iterate through the non-none values
+        for v in values.flatten() {
+            acc = Some(match (acc, self) {
+                (None, _) => v,
+                (Some(a), AggregationType::Max) => a.max(v),
+                (Some(a), AggregationType::Min) => a.min(v),
+                (Some(a), AggregationType::Sum | AggregationType::Avg) => a + v,
+            });
+            count += 1;
+        }
+
+        let acc = acc?; // check if no values
+        match self {
+            AggregationType::Avg => Some((acc / count as f64, count)),
+            _ => Some((acc, count)),
+        }
+    }
 }
 
 /// Monthly - P1M and Yearly - P1Y ----------------------
@@ -113,35 +136,8 @@ pub enum AggregationPeriod {
     Hourly,
     TwiceDaily,
     Daily,
-    //Monthly,
-    //Yearly,
-}
-use AggregationPeriod::*;
-
-pub fn get_min_count(period: AggregationPeriod, interval: Interval) -> Option<usize> {
-    let interval = interval.to_iso_8601();
-    match (period, interval.as_str()) {
-        (Hourly, "PT1M") => Some(60),
-        (Hourly, "PT10M") => Some(6),
-        // this is already of the timeresolution that is being requested - so we should not make an aggregation!
-        // it could be returned if requesting avg or sum perhaps (depending on the element), but not other equations?
-        // TODO: but this means another element might exist that already contains the max/min?
-        //(Hourly, "PT1H") => Some(1),
-        (TwiceDaily, "PT1M") => Some(720),
-        (TwiceDaily, "PT10M") => Some(72),
-        (TwiceDaily, "PT1H") => Some(12),
-        (TwiceDaily, "PT3H") => Some(4),
-        (TwiceDaily, "PT6H") => Some(2),
-        //(TwiceDaily, "PT12H") => Some(1),
-        (Daily, "PT1M") => Some(1440),
-        (Daily, "PT10M") => Some(144),
-        (Daily, "PT1H") => Some(24),
-        (Daily, "PT3H") => Some(8),
-        (Daily, "PT6H") => Some(4),
-        (Daily, "PT12H") => Some(2),
-        //(Daily, "P1D") => Some(1),
-        _ => None,
-    }
+    Monthly,
+    Yearly,
 }
 
 impl AggregationPeriod {
@@ -150,32 +146,107 @@ impl AggregationPeriod {
             AggregationPeriod::Hourly => "PT1H",
             AggregationPeriod::TwiceDaily => "PT12H",
             AggregationPeriod::Daily => "P1D",
-            // AggregationPeriod::Monthly => "P1M",
-            // AggregationPeriod::Yearly => "P1Y",
+            AggregationPeriod::Monthly => "P1M",
+            AggregationPeriod::Yearly => "P1Y",
         }
     }
-}
-
-impl AggregationPeriod {
-    pub fn hours(&self) -> i64 {
+    fn stage1_hours(&self) -> i64 {
         match self {
             AggregationPeriod::Hourly => 1,
             AggregationPeriod::TwiceDaily => 12,
-            AggregationPeriod::Daily => 24,
+            AggregationPeriod::Daily | AggregationPeriod::Monthly | AggregationPeriod::Yearly => 24,
+        }
+    }
+    // used to check if the time passed in by the user makes sense with the period given
+    pub fn time_aligned(&self, t: DateTime<Utc>) -> bool {
+        let midnight = t.time() == NaiveTime::MIN;
+        match self {
+            // should be on the first day of the year
+            AggregationPeriod::Yearly => midnight && t.month() == 1 && t.day() == 1,
+            // should be on the first day of the month
+            AggregationPeriod::Monthly => midnight && t.day() == 1,
+            // for these just check the minutes and seconds
+            // could check daily is also at 0 for hours (aka midnight)?
+            AggregationPeriod::Daily
+            | AggregationPeriod::TwiceDaily
+            | AggregationPeriod::Hourly => t.minute() == 0 && t.second() == 0,
+        }
+    }
+    fn stage2_expected_days(&self, t: DateTime<Utc>) -> u32 {
+        // shift back so lands on the day the data actually is from (instead of midnight the next day)
+        let date = t - Duration::seconds(1);
+        match self {
+            AggregationPeriod::Yearly => NaiveDate::from_ymd_opt(date.year(), 12, 31)
+                .unwrap()
+                .ordinal(),
+            AggregationPeriod::Monthly => {
+                let first_day_next_month = if date.month() == 12 {
+                    NaiveDate::from_ymd_opt(date.year() + 1, 1, 1).unwrap()
+                } else {
+                    NaiveDate::from_ymd_opt(date.year(), date.month() + 1, 1).unwrap()
+                };
+                first_day_next_month.pred_opt().unwrap().day() // goes back one day (last of current month), then uses that to return the number of days
+            }
+            _ => unreachable!(),
+        }
+    }
+    fn stage2_bin_end(&self, t: DateTime<Utc>) -> DateTime<Utc> {
+        // shift back so lands on the day the data actually is from (instead of midnight the next day)
+        let date = t - Duration::seconds(1);
+        match self {
+            AggregationPeriod::Yearly => Utc
+                .with_ymd_and_hms(date.year() + 1, 1, 1, 0, 0, 0)
+                .unwrap(),
+            AggregationPeriod::Monthly => {
+                let (year, month) = if date.month() == 12 {
+                    (date.year() + 1, 1)
+                } else {
+                    (date.year(), date.month() + 1)
+                };
+                Utc.with_ymd_and_hms(year, month, 1, 0, 0, 0).unwrap()
+            }
+            _ => unreachable!(),
         }
     }
 }
 
-fn get_binning(period: AggregationPeriod) -> String {
-    let time_binning = match period {
-        AggregationPeriod::Hourly => "date_trunc('hour', data.obstime - $6::interval, 'UTC') + $6",
+// need to have time resolution to be able to check the number of expected data points
+// create a sort of map of aggregation periods to minimums for certain timeresolutions?
+// currently have these marked in the database: P1D, PT12H, PT6H, PT3H, PT1H, PT10M, PT1M
+pub fn get_min_count(hours: i64, interval: Interval) -> Option<usize> {
+    let interval = interval.to_iso_8601();
+    match (hours, interval.as_str()) {
+        (1, "PT1M") => Some(60),
+        (1, "PT10M") => Some(6),
+        // this is already of the timeresolution that is being requested - so we should not make an aggregation!
+        // it could be returned if requesting avg or sum perhaps (depending on the element), but not other equations?
+        // TODO: but this means another element might exist that already contains the max/min?
+        //(1, "PT1H") => Some(1),
+        (12, "PT1M") => Some(720),
+        (12, "PT10M") => Some(72),
+        (12, "PT1H") => Some(12),
+        (12, "PT3H") => Some(4),
+        (12, "PT6H") => Some(2),
+        //(12, "PT12H") => Some(1),
+        (24, "PT1M") => Some(1440),
+        (24, "PT10M") => Some(144),
+        (24, "PT1H") => Some(24),
+        (24, "PT3H") => Some(8),
+        (24, "PT6H") => Some(4),
+        (24, "PT12H") => Some(2),
+        //(24, "P1D") => Some(1),
+        _ => None,
+    }
+}
 
-        AggregationPeriod::TwiceDaily => {
+fn get_binning(stage1_hours: i64) -> String {
+    let time_binning = match stage1_hours {
+        1 => "date_trunc('hour', data.obstime - $6::interval, 'UTC') + $6",
+        12 => {
             "date_bin('12 hours', data.obstime - $6::interval, TIMESTAMP '2000-01-01 00:00:00') + $6"
         }
-
-        AggregationPeriod::Daily => "date_trunc('day', data.obstime - $6::interval, 'UTC') + $6",
-        // TODO: add other aggregation periods once they are supported
+        24 => "date_trunc('day', data.obstime - $6::interval, 'UTC') + $6",
+        _ => unreachable!("unsupported stage 1 interval"),
     };
     time_binning.to_string()
 }
@@ -202,8 +273,9 @@ fn get_patchwork_offset(
         aggregation_spec.period,
         AggregationPeriod::Daily | AggregationPeriod::TwiceDaily
     ) {
-        let offset_time: NaiveTime =
-            NaiveTime::from_hms_opt(aggregation_spec.offset_hours as u32, 0, 0).unwrap();
+        let n = aggregation_spec.offset_hours;
+        let hours = if n < 0 { n + 24 } else { n };
+        let offset_time: NaiveTime = NaiveTime::from_hms_opt(hours as u32, 0, 0).unwrap();
         // NOTE: move the time forward since assume more likely to have continuation of older timeseries
         for p in truncated.patchwork.iter_mut() {
             p.from = p.from.date_naive().and_time(offset_time).and_utc();
@@ -261,7 +333,67 @@ pub async fn get_aggregation(
         aggregations.append(&mut agg);
     }
 
+    if aggregation_spec.period == AggregationPeriod::Monthly
+        || aggregation_spec.period == AggregationPeriod::Yearly
+    {
+        // aggregate up to monthly or yearly from the daily data
+        let aggregations_monthly_or_yearly = get_aggregation_yearly_or_monthly(
+            aggregation_spec.period,
+            aggregation_spec.agg_type,
+            aggregations,
+        )
+        .await?;
+
+        return Ok(Some((
+            permit,
+            aggregations_monthly_or_yearly,
+            truncated.patchwork,
+        )));
+    }
+
     Ok(Some((permit, aggregations, truncated.patchwork)))
+}
+
+pub async fn get_aggregation_yearly_or_monthly(
+    period: AggregationPeriod,
+    agg_type: AggregationType,
+    daily_agg: Vec<Aggregation>,
+) -> Result<Vec<Aggregation>, Error> {
+    // need to return empty to get a 404 if there is no data to aggregate!!
+    if daily_agg.is_empty() {
+        return Ok(daily_agg);
+    }
+    // chunk based on the aggregation period
+    let chunks = daily_agg
+        .into_iter()
+        .chunk_by(|a| period.stage2_bin_end(a.bin_end));
+
+    /*
+    // printouts to check the chunking is correct
+    chunks.into_iter().for_each(|(bin_end, group)| {
+        println!("bin_end {:?}", bin_end);
+        for c in group {
+            println!("chunk insides {:?}", c.bin_end);
+        }
+        println!();
+    });
+    */
+
+    let data: Vec<Aggregation> = chunks
+        .into_iter()
+        .map(|(end, days)| {
+            let expected = period.stage2_expected_days(end) as usize;
+            let value = agg_type
+                .reduce(days.map(|d| d.value))
+                .and_then(|(res, count)| (count == expected).then_some(res));
+            Aggregation {
+                value,
+                bin_end: end,
+            }
+        })
+        .collect();
+
+    Ok(data)
 }
 
 async fn get_aggregation_data(
@@ -271,9 +403,9 @@ async fn get_aggregation_data(
     conn: &tokio_postgres::Client,
 ) -> Result<Vec<Aggregation>, Error> {
     // calculate how many aggregations we should be able to create and preallocate the array
-    let period_loop = Duration::hours(aggregation_spec.period.hours());
-    let num_aggregations =
-        (timerange.to - timerange.from).num_seconds() / (aggregation_spec.period.hours() * 3600);
+    let period_loop = Duration::hours(aggregation_spec.period.stage1_hours());
+    let num_aggregations = (timerange.to - timerange.from).num_seconds()
+        / (aggregation_spec.period.stage1_hours() * 3600);
     eprintln!("num_aggregations: {}", num_aggregations);
 
     // We populate with Nones since we cannot be sure that when we get the data we will have an aggregation
@@ -296,7 +428,7 @@ async fn get_aggregation_data(
         return Ok(data);
     };
 
-    let time_binning = get_binning(aggregation_spec.period);
+    let time_binning = get_binning(aggregation_spec.period.stage1_hours());
     let offset_interval =
         pg_interval::Interval::new(0, 0, aggregation_spec.offset_hours * 3_600_000_000);
 
@@ -307,7 +439,8 @@ async fn get_aggregation_data(
     let query_string = {
         let min_count = if aggregation_spec.count_cutoff {
             if let Some(timeresolution) = source.timeresolution
-                && let Some(min_count) = get_min_count(aggregation_spec.period, timeresolution)
+                && let Some(min_count) =
+                    get_min_count(aggregation_spec.period.stage1_hours(), timeresolution)
             {
                 min_count
             } else {

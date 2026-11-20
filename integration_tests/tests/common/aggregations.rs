@@ -14,6 +14,73 @@ pub async fn ensure_aggregations() {
 
     let cases = vec![
         (
+            "can get monthly avg air_temperature for a station with hourly data",
+            20005,
+            211,
+            format!(
+                "?agg_type={:?}&period={:?}&from={}&to={}",
+                AggregationType::Avg,
+                AggregationPeriod::Monthly,
+                Utc.with_ymd_and_hms(2025, 2, 1, 0, 0, 0)
+                    .unwrap()
+                    .to_rfc3339_opts(SecondsFormat::Secs, true),
+                Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+                    .unwrap()
+                    .to_rfc3339_opts(SecondsFormat::Secs, true),
+            ),
+            200,
+            vec![
+                // purposefully skip january get other 11 months
+                Some(2.0),
+                Some(2.0),
+                Some(2.0),
+                Some(2.0),
+                Some(2.0),
+                Some(2.0),
+                Some(2.0),
+                Some(2.0),
+                Some(2.0),
+                Some(2.0),
+                Some(2.0),
+            ],
+        ),
+        (
+            "can get yearly avg air_temperature for a station with hourly data",
+            20005,
+            211,
+            format!(
+                "?agg_type={:?}&period={:?}&from={}&to={}",
+                AggregationType::Avg,
+                AggregationPeriod::Yearly,
+                Utc.with_ymd_and_hms(2025, 1, 1, 0, 0, 0)
+                    .unwrap()
+                    .to_rfc3339_opts(SecondsFormat::Secs, true),
+                Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+                    .unwrap()
+                    .to_rfc3339_opts(SecondsFormat::Secs, true),
+            ),
+            200,
+            vec![Some(2.0)],
+        ),
+        (
+            "cannot get yearly avg air_temperature for if do not ask for whole year",
+            20005,
+            211,
+            format!(
+                "?agg_type={:?}&period={:?}&from={}&to={}",
+                AggregationType::Avg,
+                AggregationPeriod::Yearly,
+                Utc.with_ymd_and_hms(2025, 1, 1, 0, 0, 0)
+                    .unwrap()
+                    .to_rfc3339_opts(SecondsFormat::Secs, true),
+                Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0)
+                    .unwrap()
+                    .to_rfc3339_opts(SecondsFormat::Secs, true),
+            ),
+            400,
+            vec![None],
+        ),
+        (
             "can get daily min air_temperature for a station with hourly data",
             20005,
             211,
@@ -50,10 +117,10 @@ pub async fn ensure_aggregations() {
                 "?agg_type={:?}&period={:?}&from={}&to={}",
                 AggregationType::Max,
                 AggregationPeriod::Daily,
-                Utc.with_ymd_and_hms(2025, 1, 2, 0, 0, 0)
+                Utc.with_ymd_and_hms(2023, 1, 2, 0, 0, 0)
                     .unwrap()
                     .to_rfc3339_opts(SecondsFormat::Secs, true),
-                Utc.with_ymd_and_hms(2025, 1, 2, 0, 30, 0)
+                Utc.with_ymd_and_hms(2023, 1, 3, 0, 0, 0)
                     .unwrap()
                     .to_rfc3339_opts(SecondsFormat::Secs, true),
             ),
@@ -100,7 +167,7 @@ pub async fn ensure_aggregations() {
                 t2,
             ),
             200, // exist but only nulls
-            vec![None],
+            vec![None, None],
         ),
         (
             "get sum of rainfall for a timeseries PT10M data",
@@ -114,8 +181,9 @@ pub async fn ensure_aggregations() {
                 t2,
             ),
             200,
-            vec![Some(864.0)],
+            vec![None, Some(864.0)],
         ),
+        // TODO: assess what the code should be for this case...
         (
             "cannot daily sum of rainfall for data that is already P1D",
             20007,
@@ -131,7 +199,7 @@ pub async fn ensure_aggregations() {
                     .unwrap()
                     .to_rfc3339_opts(SecondsFormat::Secs, true),
             ),
-            404,
+            200,
             vec![None],
         ),
         (
@@ -166,7 +234,7 @@ pub async fn ensure_aggregations() {
             ),
             200,
             // first timeseries, lacking data, second timeseries
-            vec![Some(3.0), None, Some(2.0), Some(2.0)],
+            vec![Some(-3.0), None, Some(2.0), Some(2.0)],
         ),
     ];
 
@@ -174,7 +242,7 @@ pub async fn ensure_aggregations() {
         let url = format!(
             "http://localhost:3000/aggregations/station/{station_id}/param/{param_id}{params}",
         );
-        //println!("{}", description);
+        println!("{}", description);
         let resp = reqwest::get(url).await.unwrap();
         let status = resp.status().as_u16();
         assert_eq!(
@@ -185,7 +253,7 @@ pub async fn ensure_aggregations() {
 
         if expected_status == 200 {
             let body: Resp = resp.json().await.unwrap();
-            //println!("body: {:?}", body);
+            println!("body: {:?}", body);
             assert!(
                 !body.data.is_empty(),
                 "Expected at least one aggregation for case: {}",

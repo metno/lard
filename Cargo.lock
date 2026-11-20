@@ -1795,6 +1795,7 @@ dependencies = [
  "csv",
  "futures",
  "http",
+ "itertools 0.14.0",
  "metrics",
  "metrics-exporter-prometheus",
  "pg_interval",

@@ -1,6 +1,6 @@
 use axum::extract::{Path, Query, State};
 use axum::{Json, Router, routing::get};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, DurationRound, NaiveTime, Utc};
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
 
@@ -71,21 +71,53 @@ async fn aggregation_handler(
     // should filter for minimum counts?
     let count_cutoff = params.count_cutoff.unwrap_or(true);
 
-    let to = params.to.unwrap_or_else(Utc::now);
-    let timerange = timerange::Closed {
-        from: params.from,
-        to,
-    };
-
     let aggregation_period = params.period.as_str();
 
     let offset_hours = params.offset_hours.unwrap_or(0);
-    if !(0..=23).contains(&offset_hours) {
+    if !(-23..=23).contains(&offset_hours) {
         return Err((
             StatusCode::BAD_REQUEST,
-            "Invalid offset, must be between 0 and 23 hours".to_string(),
+            "Invalid offset, must be between 0 and 23 hours (but can be minus)".to_string(),
         ));
     }
+
+    // check that the timestamps passed in make sense based on the period requested
+    let to = match params.to {
+        Some(t) => t,
+        None => {
+            if params.period == AggregationPeriod::Monthly
+                || params.period == AggregationPeriod::Yearly
+            {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "`to` is required for monthly/yearly periods".to_string(),
+                ));
+            }
+            // UTC now - truncated to hour
+            Utc::now().duration_trunc(Duration::hours(1)).unwrap()
+        }
+    };
+    if !params.period.time_aligned(params.from) || !params.period.time_aligned(to) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!(
+                "from/to must be aligned to the start of a {} period",
+                params.period.as_str()
+            ),
+        ));
+    }
+
+    // help the user by adjusting if they have used an offset and not adjusted their time inputs
+    let offset_duration = Duration::hours(offset_hours);
+    let to = match to {
+        t if t.time() == NaiveTime::MIN => t + offset_duration,
+        t => t,
+    };
+    let from = match params.from {
+        f if f.time() == NaiveTime::MIN => f + offset_duration,
+        f => f,
+    };
+    let timerange = timerange::Closed { from, to };
 
     let aggregation_spec = AggregationSpec {
         label,
