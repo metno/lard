@@ -149,7 +149,7 @@ pub async fn availability_handler(
         let restricted = rt
             .iter()
             .filter(|(label, _)| is_wind_speed_timeseries(label))
-            .filter_map(|entry| Available::from_speed_entry(entry, &ot))
+            .filter_map(|entry| Available::from_speed_entry(entry, &rt))
             .filter(|available| {
                 auth.station_roles.contains(&available.station_id)
                     || (auth.permit_roles.contains(&available.metadata.speed_permit)
