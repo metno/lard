@@ -2,11 +2,9 @@
 
 An ingestion, storage, and delivery system for meteorological observations that delivery reliability and performance, while remaining simple to understand, operate, and maintain.
 
-TODO: Banner image?
-
 ## Status
 
-Approaching beta, targeting summer 2025.
+In production since summer 2025.
 
 ## Architecture
 
@@ -57,12 +55,14 @@ With [Rust](https://www.rust-lang.org/) installed, compile the project with:
 cargo build --workspace
 ```
 
-We have integration tests that require a local postgres instance to run. To save having to maintain a local postgres, we provide a [justfile](https://just.systems) that orchestrates setup and teardown in a container, and runs the tests with:
+We have integration tests that require a local postgres instance to run. We have a [justfile](https://just.systems) that orchestrates setup and teardown (optionally also providing postgres in a container, to save having to maintain a local postgres instance), and runs the tests with:
 ```
 just test_all
 ```
 
-This requires you to have [Docker](https://www.docker.com) (or an equivalent substitute) installed
+This requires you to have either:
+- [Docker](https://www.docker.com) (or an equivalent substitute) installed
+- Postgres running locally and accessible with the credentials in `PG_CONN_STRING` in `resources/.env.local`, and the env var `LARD_LOCAL_PG` set
 
 ### Running locally
 
