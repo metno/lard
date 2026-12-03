@@ -42,7 +42,7 @@ either use an
 [`ansible.cfg`](https://docs.ansible.com/ansible/latest/reference_appendices/config.html#default-vault-password-file)
 file, or pass the `-J` flag when running the playbooks to get prompted for the
 password.
-The password can be found in [CICD variables](https://gitlab.met.no/met/obsklim/bakkeobservasjoner/lagring-og-distribusjon/db-products/poda/-/settings/ci_cd).
+The password can be found in [CICD variables](https://gitlab.met.no/met/obsklim/bakkeobservasjoner/lagring-og-distribusjon/lard/-/settings/ci_cd).
 
 > [!TIP]
 > If you need to change some of the private variables use `ansible-vault edit`
