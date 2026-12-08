@@ -134,7 +134,9 @@ impl AggregationType {
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AggregationPeriod {
     Hourly,
-    TwiceDaily,
+    ThreeHours,
+    SixHours,
+    TwelveHours,
     Daily,
     Monthly,
     Yearly,
@@ -144,7 +146,9 @@ impl AggregationPeriod {
     pub fn as_str(&self) -> &str {
         match self {
             AggregationPeriod::Hourly => "PT1H",
-            AggregationPeriod::TwiceDaily => "PT12H",
+            AggregationPeriod::ThreeHours => "PT13H",
+            AggregationPeriod::SixHours => "PT6H",
+            AggregationPeriod::TwelveHours => "PT12H",
             AggregationPeriod::Daily => "P1D",
             AggregationPeriod::Monthly => "P1M",
             AggregationPeriod::Yearly => "P1Y",
@@ -153,7 +157,9 @@ impl AggregationPeriod {
     fn stage1_hours(&self) -> i64 {
         match self {
             AggregationPeriod::Hourly => 1,
-            AggregationPeriod::TwiceDaily => 12,
+            AggregationPeriod::ThreeHours => 3,
+            AggregationPeriod::SixHours => 6,
+            AggregationPeriod::TwelveHours => 12,
             AggregationPeriod::Daily | AggregationPeriod::Monthly | AggregationPeriod::Yearly => 24,
         }
     }
@@ -168,7 +174,9 @@ impl AggregationPeriod {
             // for these just check the minutes and seconds
             // could check daily is also at 0 for hours (aka midnight)?
             AggregationPeriod::Daily
-            | AggregationPeriod::TwiceDaily
+            | AggregationPeriod::TwelveHours
+            | AggregationPeriod::SixHours
+            | AggregationPeriod::ThreeHours
             | AggregationPeriod::Hourly => t.minute() == 0 && t.second() == 0,
         }
     }
@@ -196,7 +204,7 @@ impl AggregationPeriod {
         // Note: shifting is actually only correct / needed when offset is 0, if offset is plus, that should also be subtracted...
         // and if offset its minus it is not necessary since the bin end time will already be ont he right day
         let date = if offset_hours >= 0 {
-            t - Duration::hours(offset_hours.abs()) - Duration::seconds(1)
+            t - Duration::hours(offset_hours) - Duration::seconds(1)
         } else {
             t
         };
@@ -229,7 +237,15 @@ pub fn get_min_count(hours: i64, interval: Interval) -> Option<usize> {
         // it could be returned if requesting avg or sum perhaps (depending on the element), but not other equations?
         // TODO: but this means another element might exist that already contains the max/min?
         //(1, "PT1H") => Some(1),
-        (12, "PT1M") => Some(720),
+        (3, "PT1M") => Some(180),
+        (3, "PT10M") => Some(18),
+        (3, "PT1H") => Some(3),
+        //(3, "PT3H") => Some(1),
+        (6, "PT1M") => Some(360),
+        (6, "PT10M") => Some(36),
+        (6, "PT1H") => Some(6),
+        (6, "PT3H") => Some(2),
+        //(6, "PT6H") => Some(1),
         (12, "PT10M") => Some(72),
         (12, "PT1H") => Some(12),
         (12, "PT3H") => Some(4),
@@ -249,6 +265,12 @@ pub fn get_min_count(hours: i64, interval: Interval) -> Option<usize> {
 fn get_binning(stage1_hours: i64) -> String {
     let time_binning = match stage1_hours {
         1 => "date_trunc('hour', data.obstime - $6::interval, 'UTC') + $6",
+        3 => {
+            "date_bin('3 hours', data.obstime - $6::interval, TIMESTAMP '2000-01-01 00:00:00') + $6"
+        }
+        6 => {
+            "date_bin('6 hours', data.obstime - $6::interval, TIMESTAMP '2000-01-01 00:00:00') + $6"
+        }
         12 => {
             "date_bin('12 hours', data.obstime - $6::interval, TIMESTAMP '2000-01-01 00:00:00') + $6"
         }
@@ -278,16 +300,27 @@ fn get_patchwork_offset(
     // post process the patch boundaries if aggregating above hourly
     if matches!(
         aggregation_spec.period,
-        AggregationPeriod::Daily | AggregationPeriod::TwiceDaily
+        AggregationPeriod::Daily
+            | AggregationPeriod::TwelveHours
+            | AggregationPeriod::SixHours
+            | AggregationPeriod::ThreeHours
     ) {
-        let n = aggregation_spec.offset_hours;
-        let hours = if n < 0 { n + 24 } else { n };
+        let offset_hours = aggregation_spec.offset_hours;
+        let hours_in_period = aggregation_spec.period.stage1_hours();
+        let hours = if offset_hours < 0 {
+            offset_hours + hours_in_period
+        } else {
+            offset_hours
+        };
         let offset_time: NaiveTime = NaiveTime::from_hms_opt(hours as u32, 0, 0).unwrap();
         // NOTE: move the time forward since assume more likely to have continuation of older timeseries
         for p in truncated.patchwork.iter_mut() {
             p.from = p.from.date_naive().and_time(offset_time).and_utc();
         }
-        truncated.to = truncated.to.date_naive().and_time(offset_time).and_utc();
+        // only trucate the to time if offset is negative
+        if offset_hours < 0 {
+            truncated.to = truncated.to.date_naive().and_time(offset_time).and_utc();
+        }
     }
     Ok(Some((permit, truncated)))
 }
@@ -397,7 +430,7 @@ pub async fn get_aggregation_yearly_or_monthly(
                 .and_then(|(res, count)| (count == expected).then_some(res));
             Aggregation {
                 value,
-                bin_end: end,
+                bin_end: (end + Duration::hours(offset_hours)),
             }
         })
         .collect();
@@ -428,7 +461,7 @@ async fn get_aggregation_sql(
     let period_loop = Duration::hours(aggregation_spec.period.stage1_hours());
     let num_aggregations = (timerange.to - timerange.from).num_seconds()
         / (aggregation_spec.period.stage1_hours() * 3600);
-    eprintln!("num_aggregations: {}", num_aggregations);
+    //eprintln!("num_aggregations: {}", num_aggregations);
 
     // We populate with Nones since we cannot be sure that when we get the data we will have an aggregation
     // for each time step, so this way we return a regularlized timeseries with empty values where we are missing
@@ -444,7 +477,6 @@ async fn get_aggregation_sql(
             }
         })
         .collect();
-
     let Some(source) = source else {
         // in case of a hole, we still need the `None`s to have regular output
         return Ok(data);
@@ -495,10 +527,12 @@ async fn get_aggregation_sql(
             min_count,
         )
     };
+    /*
     eprintln!(
         "tsid: {}, timerange: {:?}, source.timeres: {:?}, offset: {:?}",
         source.tsid, timerange, source.timeresolution, offset_interval
     );
+    */
 
     let agg_results = conn
         .query(

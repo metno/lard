@@ -92,9 +92,7 @@ pub async fn ensure_aggregations() {
                 "?agg_type={:?}&period={:?}&from={}&to={}",
                 AggregationType::Avg,
                 AggregationPeriod::Yearly,
-                Utc.with_ymd_and_hms(2025, 1, 1, 0, 0, 0)
-                    .unwrap()
-                    .to_rfc3339_opts(SecondsFormat::Secs, true),
+                t1,
                 Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
                     .unwrap()
                     .to_rfc3339_opts(SecondsFormat::Secs, true),
@@ -110,15 +108,30 @@ pub async fn ensure_aggregations() {
                 "?agg_type={:?}&period={:?}&from={}&to={}",
                 AggregationType::Avg,
                 AggregationPeriod::Yearly,
-                Utc.with_ymd_and_hms(2025, 1, 1, 0, 0, 0)
-                    .unwrap()
-                    .to_rfc3339_opts(SecondsFormat::Secs, true),
+                t1,
                 Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0)
                     .unwrap()
                     .to_rfc3339_opts(SecondsFormat::Secs, true),
             ),
             400,
             vec![None],
+        ),
+        // note: eventually need to calculate over_time(tendency_of_surface_air_pressure PT3H)
+        (
+            "can get max 3H air_pressure for a station with hourly data",
+            20005,
+            173,
+            format!(
+                "?agg_type={:?}&period={:?}&from={}&to={}",
+                AggregationType::Max,
+                AggregationPeriod::ThreeHours,
+                t1,
+                Utc.with_ymd_and_hms(2025, 1, 1, 12, 0, 0)
+                    .unwrap()
+                    .to_rfc3339_opts(SecondsFormat::Secs, true),
+            ),
+            200,
+            vec![Some(1000.0), Some(1000.0), Some(1000.0), Some(1000.0)],
         ),
         (
             "can get daily min air_temperature for a station with hourly data",
@@ -150,6 +163,21 @@ pub async fn ensure_aggregations() {
             vec![Some(2.0), Some(2.0)],
         ),
         (
+            "can get daily min air_temperature for a station with hourly data, with an offset of -6 hours",
+            20005,
+            211,
+            format!(
+                "?agg_type={:?}&period={:?}&offset_hours={:?}&from={}&to={}",
+                AggregationType::Min,
+                AggregationPeriod::Daily,
+                Duration::hours(-6).num_hours(),
+                t1,
+                t2,
+            ),
+            200,
+            vec![Some(2.0), Some(2.0)],
+        ),
+        (
             "cannot get daily max air_temperature since outside availability",
             20005,
             211,
@@ -172,9 +200,10 @@ pub async fn ensure_aggregations() {
             20006,
             211,
             format!(
-                "?agg_type={:?}&period={:?}&from={}&to={}",
+                "?agg_type={:?}&period={:?}&offset_hours={:?}&from={}&to={}",
                 AggregationType::Avg,
                 AggregationPeriod::Daily,
+                Duration::hours(0).num_hours(),
                 t1,
                 t2,
             ),
@@ -186,9 +215,10 @@ pub async fn ensure_aggregations() {
             20006,
             211,
             format!(
-                "?agg_type={:?}&period={:?}&count_cutoff=false&from={}&to={}",
+                "?agg_type={:?}&period={:?}&offset_hours={:?}&count_cutoff=false&from={}&to={}",
                 AggregationType::Avg,
                 AggregationPeriod::Daily,
+                Duration::hours(0).num_hours(),
                 t1,
                 t2,
             ),
@@ -200,9 +230,10 @@ pub async fn ensure_aggregations() {
             20007,
             211,
             format!(
-                "?agg_type={:?}&period={:?}&from={}&to={}",
+                "?agg_type={:?}&period={:?}&offset_hours={:?}&from={}&to={}",
                 AggregationType::Max,
                 AggregationPeriod::Daily,
+                Duration::hours(0).num_hours(),
                 t1,
                 t2,
             ),
@@ -214,9 +245,10 @@ pub async fn ensure_aggregations() {
             20007,
             106,
             format!(
-                "?agg_type={:?}&period={:?}&from={}&to={}",
+                "?agg_type={:?}&period={:?}&offset_hours={:?}&from={}&to={}",
                 AggregationType::Sum,
                 AggregationPeriod::Daily,
+                Duration::hours(0).num_hours(),
                 t1,
                 t2,
             ),
@@ -229,9 +261,10 @@ pub async fn ensure_aggregations() {
             20007,
             106,
             format!(
-                "?agg_type={:?}&period={:?}&from={}&to={}",
+                "?agg_type={:?}&period={:?}&offset_hours={:?}&from={}&to={}",
                 AggregationType::Sum,
                 AggregationPeriod::Daily,
+                Duration::hours(0).num_hours(),
                 Utc.with_ymd_and_hms(2024, 12, 29, 0, 0, 0)
                     .unwrap()
                     .to_rfc3339_opts(SecondsFormat::Secs, true),
@@ -247,9 +280,10 @@ pub async fn ensure_aggregations() {
             20007,
             106,
             format!(
-                "?agg_type={:?}&period={:?}&from={}&to={}",
+                "?agg_type={:?}&period={:?}&offset_hours={:?}&from={}&to={}",
                 AggregationType::Max,
                 AggregationPeriod::Daily,
+                Duration::hours(0).num_hours(),
                 Utc.with_ymd_and_hms(2024, 12, 30, 0, 0, 0)
                     .unwrap()
                     .to_rfc3339_opts(SecondsFormat::Secs, true),
@@ -282,7 +316,7 @@ pub async fn ensure_aggregations() {
         let url = format!(
             "http://localhost:3000/aggregations/station/{station_id}/param/{param_id}{params}",
         );
-        println!("{}", description);
+        //println!("{}", description);
         let resp = reqwest::get(url).await.unwrap();
         let status = resp.status().as_u16();
         assert_eq!(
@@ -293,7 +327,7 @@ pub async fn ensure_aggregations() {
 
         if expected_status == 200 {
             let body: Resp = resp.json().await.unwrap();
-            println!("body: {:?}", body);
+            //println!("body: {:?}", body);
             assert!(
                 !body.data.is_empty(),
                 "Expected at least one aggregation for case: {}",
@@ -306,7 +340,7 @@ pub async fn ensure_aggregations() {
                 body.data.len(),
                 description
             );
-            eprintln!("expect: {:?}, got: {:?}", expected_values, body.data);
+            //eprintln!("expect: {:?}, got: {:?}", expected_values, body.data);
             // zip the two vecs
             for (datum, expect) in body.data.iter().zip(expected_values.iter()) {
                 assert!(

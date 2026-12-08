@@ -62,7 +62,7 @@ async fn calculation_pair_handler(
     // -1 maps to null in the query, so this allows us to include null quality codes
     let accepted_qc = params
         .accepted_qc
-        .unwrap_or_else(|| vec![-1, 0, 1, 2, 3, 4, 5, 6, 7]);
+        .unwrap_or_else(|| vec![-1, 0, 1, 2, 3, 4, 5]);
 
     let parameters = CreationParams {
         station_id,

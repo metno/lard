@@ -259,6 +259,7 @@ label = {
     level = 200,
     sensor = 0,
 }
+timeresolution = "PT1H"
 data = {
     repeated = {
         value = 1000,

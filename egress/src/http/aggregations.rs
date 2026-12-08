@@ -66,14 +66,23 @@ async fn aggregation_handler(
     // TODO: should this be the default list?
     let accepted_qc = params
         .accepted_qc
-        .unwrap_or_else(|| vec![-1, 0, 1, 2, 3, 4, 5, 6, 7]);
+        .unwrap_or_else(|| vec![-1, 0, 1, 2, 3, 4, 5]);
 
     // should filter for minimum counts?
     let count_cutoff = params.count_cutoff.unwrap_or(true);
 
     let aggregation_period = params.period.as_str();
 
-    let offset_hours = params.offset_hours.unwrap_or(0);
+    // offset should defauld to -1 (or 23-23) so as to be closer to midnight norwegian time
+    // but only if aggregation period is daily or above
+    let offset_hours = if matches!(
+        params.period,
+        AggregationPeriod::Daily | AggregationPeriod::Monthly | AggregationPeriod::Yearly
+    ) {
+        params.offset_hours.unwrap_or(-1)
+    } else {
+        params.offset_hours.unwrap_or(0)
+    };
     if !(-23..=23).contains(&offset_hours) {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -120,8 +129,6 @@ async fn aggregation_handler(
         accepted_qc: accepted_qc.clone(),
         count_cutoff,
     };
-    println!("get aggregations with spec: {:?}", aggregation_spec);
-    println!("timerange: {:?}", timerange);
 
     let open = get_aggregation(
         &open_conn,

@@ -1,6 +1,7 @@
 code,id,is_scalar
 RR1,106,true
 TA,211,true
+PA,173,true
 TGM,222,true
 TGX,225,true
 KLOBS,1022,false
