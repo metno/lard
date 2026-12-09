@@ -78,6 +78,7 @@ pub struct AggregationSpec {
     pub offset_hours: i64,
     pub accepted_qc: Vec<i32>,
     pub count_cutoff: bool,
+    pub threshold_type: Option<ThresholdTypeNested>,
 }
 
 // TODO: Will we actually stop doing the aggregations in the sql, and rather pull these
@@ -88,17 +89,33 @@ pub enum AggregationType {
     Min,
     Avg,
     Sum,
-    // TODO: deal with over_time (but these will be exceptions since they are coded values)
-    // In addition need to support: integral_of_excess, integral_of_deficit?
-    // When using triggers these were calculated together with the max/min/avg,
-    // and appear to rely on avg for the calculation, for example I believe GD17 would be something like:
-    // GREATEST(0, 17 - AVG(COALESCE(data.corrected, data.original)))
+}
+
+// TODO: deal with over_time (but these will be exceptions since they are coded values)
+// In addition need to support: integral_of_excess, integral_of_deficit?
+// When using triggers these were calculated together with the max/min/avg,
+// and appear to rely on avg for the calculation, for example I believe GD17 would be something like:
+// GREATEST(0, 17 - AVG(COALESCE(data.corrected, data.original)))
+#[derive(Debug, PartialEq, Deserialize, Clone, Copy)]
+pub enum ThresholdType {
+    Above,
+    Below,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub struct AggregationTypeNested {
     pub outer: Option<AggregationType>, // wrapping for monthyly / yearly
     pub inner: AggregationType,         // sql level
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub struct ThresholdTypeNested {
+    pub threshold_type: ThresholdType,
+    pub threshold: i64, // the threshold
 }
 
 impl FromStr for AggregationType {
@@ -111,6 +128,22 @@ impl FromStr for AggregationType {
             "avg" | "mean" => Ok(Self::Avg), // also allow mean as alias?
             "sum" => Ok(Self::Sum),
             _ => Err(format!("Unknown aggregation: {s}")),
+        }
+    }
+}
+
+impl FromStr for ThresholdType {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_lowercase().as_str() {
+            "above" => Ok(Self::Above),
+            "below" => Ok(Self::Below),
+            "less" => Ok(Self::Less),
+            "lessequal" => Ok(Self::LessEqual),
+            "greater" => Ok(Self::Greater),
+            "greaterequal" => Ok(Self::GreaterEqual),
+            _ => Err(format!("Unknown threshold: {s}")),
         }
     }
 }
@@ -141,6 +174,36 @@ impl FromStr for AggregationTypeNested {
     }
 }
 
+impl FromStr for ThresholdTypeNested {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let (threshold_type, threshold) = s
+            .split_once('(')
+            .ok_or("Expected threshold in format type(value)")?;
+
+        let threshold = threshold
+            .strip_suffix(')')
+            .ok_or("Missing closing parenthesis")?;
+
+        if threshold.contains(['(', ')']) {
+            return Err("Nested thresholds are not supported".into());
+        }
+
+        if threshold_type.trim().is_empty() || threshold.trim().is_empty() {
+            return Err("Threshold type and value cannot be empty".into());
+        }
+
+        Ok(Self {
+            threshold_type: threshold_type.trim().parse()?,
+            threshold: threshold
+                .trim()
+                .parse::<i64>()
+                .map_err(|e| format!("Invalid threshold value: {e}"))?,
+        })
+    }
+}
+
 // TODO: can this be moved to util (deserialize.rs)? Unsure since then have to import a type from here...
 pub fn aggregation_type_nested<'de, D>(des: D) -> Result<AggregationTypeNested, D::Error>
 where
@@ -151,13 +214,78 @@ where
         .map_err(|_| serde::de::Error::custom("invalid nested aggregation type"))
 }
 
+pub fn optional_threshold_type_nested<'de, D>(
+    des: D,
+) -> Result<Option<ThresholdTypeNested>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    match Option::<&str>::deserialize(des)? {
+        Some(s) => s.parse().map(Some).map_err(serde::de::Error::custom),
+        None => Ok(None),
+    }
+}
+
 impl AggregationType {
-    pub fn as_str(&self) -> &str {
+    pub fn agg_str(&self) -> &str {
         match self {
             AggregationType::Max => "max",
             AggregationType::Min => "min",
             AggregationType::Avg => "avg",
             AggregationType::Sum => "sum",
+        }
+    }
+
+    fn sql_expression(self, threshold_type: Option<ThresholdTypeNested>) -> String {
+        match (self, threshold_type) {
+            (_, Some(threshold_type)) => {
+                match (threshold_type.threshold_type, threshold_type.threshold) {
+                    (ThresholdType::Below, threshold) => {
+                        format!(
+                            "GREATEST({threshold} - {}(COALESCE(data.corrected, data.original)), 0)",
+                            self.agg_str()
+                        )
+                    }
+                    (ThresholdType::Above, threshold) => {
+                        format!(
+                            "GREATEST({}(COALESCE(data.corrected, data.original)) - {threshold}, 0)",
+                            self.agg_str()
+                        )
+                    }
+                    // NOTE: by casting to int these should give 1 when true, and 0 when false
+                    // but un(fortunately we still need to handle it as a float, since other values are floats
+                    // could be handled differently?
+                    (ThresholdType::Less, threshold) => {
+                        format!(
+                            "({}(COALESCE(data.corrected, data.original)) < {threshold})::int::double precision",
+                            self.agg_str()
+                        )
+                    }
+                    (ThresholdType::LessEqual, threshold) => {
+                        format!(
+                            "({}(COALESCE(data.corrected, data.original)) <= {threshold})::int::double precision",
+                            self.agg_str()
+                        )
+                    }
+                    (ThresholdType::Greater, threshold) => {
+                        format!(
+                            "({}(COALESCE(data.corrected, data.original)) > {threshold})::int::double precision",
+                            self.agg_str()
+                        )
+                    }
+                    (ThresholdType::GreaterEqual, threshold) => {
+                        format!(
+                            "({}(COALESCE(data.corrected, data.original)) >= {threshold})::int::double precision",
+                            self.agg_str()
+                        )
+                    }
+                }
+            }
+            // just a plain aggregation (without threshold)
+            _ => format!(
+                "{}(COALESCE(data.corrected, data.original))",
+                self.agg_str()
+            ),
         }
     }
 
@@ -171,7 +299,7 @@ impl AggregationType {
                 (None, _) => v,
                 (Some(a), AggregationType::Max) => a.max(v),
                 (Some(a), AggregationType::Min) => a.min(v),
-                (Some(a), AggregationType::Sum | AggregationType::Avg) => a + v,
+                (Some(a), AggregationType::Avg | AggregationType::Sum) => a + v,
             });
             count += 1;
         }
@@ -434,6 +562,7 @@ pub async fn get_aggregation(
         || aggregation_spec.period == AggregationPeriod::Yearly
     {
         // aggregate up to monthly or yearly from the daily data
+        // here we use the outer_agg_type, which we have checked exists in the http handler
         let aggregations_monthly_or_yearly = get_aggregation_yearly_or_monthly(
             aggregation_spec.period,
             aggregation_spec.agg_type.outer.unwrap(),
@@ -454,7 +583,7 @@ pub async fn get_aggregation(
 
 pub async fn get_aggregation_yearly_or_monthly(
     period: AggregationPeriod,
-    agg_type: AggregationType,
+    outer_agg_type: AggregationType,
     offset_hours: i64,
     daily_agg: Vec<Aggregation>,
 ) -> Result<Vec<Aggregation>, Error> {
@@ -482,7 +611,7 @@ pub async fn get_aggregation_yearly_or_monthly(
         .into_iter()
         .map(|(end, days)| {
             let expected = period.stage2_expected_days(end) as usize;
-            let value = agg_type
+            let value = outer_agg_type
                 .reduce(days.map(|d| d.value))
                 .and_then(|(res, count)| (count == expected).then_some(res));
             Aggregation {
@@ -560,28 +689,29 @@ async fn get_aggregation_sql(
         } else {
             0
         };
-
+        let agg_expression = aggregation_spec
+            .agg_type
+            .inner
+            .sql_expression(aggregation_spec.threshold_type);
         format!(
             r#"
-                    SELECT
-                        {}(COALESCE(data.corrected, data.original)) AS agg_value,
-                        {} AS time_bin
-                    FROM legacy.data AS data
-                    WHERE
-                        data.timeseries = $1
-                        AND data.obstime >= $2::timestamptz
-                        AND data.obstime < $3::timestamptz
-                        AND COALESCE(data.quality_code, -1) = ANY($4::int[])
-                        AND MOD(
-                            EXTRACT(EPOCH FROM (data.obstime - $2::timestamptz)),
-                            EXTRACT(EPOCH FROM $5::interval)
-                        ) = 0
-                    GROUP BY time_bin
-                    HAVING COUNT(*) >= {};
-                    "#,
-            aggregation_spec.agg_type.inner.as_str(),
-            time_binning,
-            min_count,
+                SELECT
+                    {} AS agg_value,
+                    {} AS time_bin
+                FROM legacy.data AS data
+                WHERE
+                    data.timeseries = $1
+                     AND data.obstime >= $2::timestamptz
+                    AND data.obstime < $3::timestamptz
+                    AND COALESCE(data.quality_code, -1) = ANY($4::int[])
+                    AND MOD(
+                        EXTRACT(EPOCH FROM (data.obstime - $2::timestamptz)),
+                        EXTRACT(EPOCH FROM $5::interval)
+                    ) = 0
+                GROUP BY time_bin
+                HAVING COUNT(*) >= {};
+                "#,
+            agg_expression, time_binning, min_count,
         )
     };
     /*
@@ -590,6 +720,7 @@ async fn get_aggregation_sql(
         source.tsid, timerange, source.timeresolution, offset_interval
     );
     */
+    //println!("{}", query_string);
 
     let agg_results = conn
         .query(

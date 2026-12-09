@@ -129,6 +129,50 @@ pub async fn ensure_aggregations() {
             vec![Some(1000.0), Some(1000.0), Some(1000.0), Some(1000.0)],
         ),
         (
+            "can get daily GD17 using threshold",
+            20005,
+            211,
+            format!(
+                "?agg_type={:?}&threshold_type=below(17)&period={:?}&from={}&to={}",
+                AggregationType::Avg,
+                AggregationPeriod::Daily,
+                t1,
+                t2,
+            ),
+            200,
+            vec![Some(15.0), Some(15.0)],
+        ),
+        (
+            "can get GD17 using threshold, and sum it to monthly",
+            20005,
+            211,
+            format!(
+                "?agg_type=sum(avg)&threshold_type=Below(17)&period={:?}&from={}&to={}",
+                AggregationPeriod::Monthly,
+                t1,
+                Utc.with_ymd_and_hms(2025, 3, 1, 0, 0, 0)
+                    .unwrap()
+                    .to_rfc3339_opts(SecondsFormat::Secs, true),
+            ),
+            200,
+            vec![Some(465.0), Some(420.0)],
+        ),
+        (
+            "can get ThresholdGT and sum (count) to monthly",
+            20005,
+            211,
+            format!(
+                "?agg_type=sum(avg)&threshold_type=greater(2)&period={:?}&from={}&to={}",
+                AggregationPeriod::Monthly,
+                t1,
+                Utc.with_ymd_and_hms(2025, 3, 1, 0, 0, 0)
+                    .unwrap()
+                    .to_rfc3339_opts(SecondsFormat::Secs, true),
+            ),
+            200,
+            vec![Some(0.0), Some(0.0)],
+        ),
+        (
             "can get daily min air_temperature for a station with hourly data",
             20005,
             211,
