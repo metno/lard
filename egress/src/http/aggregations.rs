@@ -9,7 +9,8 @@ use crate::{
     EgressState,
     aggregations::{
         Aggregation, AggregationPeriod, AggregationSpec, AggregationTypeNested, Metadata,
-        aggregation_type_nested, get_aggregation,
+        ThresholdTypeNested, aggregation_type_nested, get_aggregation,
+        optional_threshold_type_nested,
     },
     patchwork,
 };
@@ -34,6 +35,8 @@ pub struct Params {
     #[serde(default, deserialize_with = "optional_comma_separated")]
     accepted_qc: Option<Vec<i32>>,
     count_cutoff: Option<bool>, // make it so can turn off filtering for minimum counts (default to true)
+    #[serde(default, deserialize_with = "optional_threshold_type_nested")]
+    threshold_type: Option<ThresholdTypeNested>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -140,6 +143,7 @@ async fn aggregation_handler(
         offset_hours,
         accepted_qc: accepted_qc.clone(),
         count_cutoff,
+        threshold_type: params.threshold_type,
     };
 
     let open = get_aggregation(
