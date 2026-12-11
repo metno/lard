@@ -18,8 +18,7 @@ pub async fn ensure_aggregations() {
             20005,
             211,
             format!(
-                "?agg_type={:?}&period={:?}&from={}&to={}",
-                AggregationType::Avg,
+                "?agg_type=avg(avg)&period={:?}&from={}&to={}",
                 AggregationPeriod::Monthly,
                 Utc.with_ymd_and_hms(2025, 2, 1, 0, 0, 0)
                     .unwrap()
@@ -50,8 +49,7 @@ pub async fn ensure_aggregations() {
             20005,
             211,
             format!(
-                "?agg_type={:?}&period={:?}&offset_hours={:?}&from={}&to={}",
-                AggregationType::Avg,
+                "?agg_type=avg(avg)&period={:?}&offset_hours={:?}&from={}&to={}",
                 AggregationPeriod::Monthly,
                 Duration::hours(6).num_hours(),
                 Utc.with_ymd_and_hms(2025, 2, 1, 0, 0, 0)
@@ -69,8 +67,7 @@ pub async fn ensure_aggregations() {
             20005,
             211,
             format!(
-                "?agg_type={:?}&period={:?}&offset_hours={:?}&from={}&to={}",
-                AggregationType::Avg,
+                "?agg_type=avg(avg)&period={:?}&offset_hours={:?}&from={}&to={}",
                 AggregationPeriod::Monthly,
                 Duration::hours(-1).num_hours(),
                 Utc.with_ymd_and_hms(2025, 2, 1, 0, 0, 0)
@@ -85,12 +82,11 @@ pub async fn ensure_aggregations() {
         ),
         // check yearly aggregations
         (
-            "can get yearly avg air_temperature for a station with hourly data",
+            "can get yearly sum avg air_temperature for a station with hourly data",
             20005,
             211,
             format!(
-                "?agg_type={:?}&period={:?}&from={}&to={}",
-                AggregationType::Avg,
+                "?agg_type=sum(avg)&period={:?}&from={}&to={}",
                 AggregationPeriod::Yearly,
                 t1,
                 Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
@@ -98,15 +94,14 @@ pub async fn ensure_aggregations() {
                     .to_rfc3339_opts(SecondsFormat::Secs, true),
             ),
             200,
-            vec![Some(2.0)],
+            vec![Some(730.0)],
         ),
         (
-            "cannot get yearly avg air_temperature for if do not ask for whole year",
+            "cannot get yearly sum avg air_temperature for if do not ask for whole year",
             20005,
             211,
             format!(
-                "?agg_type={:?}&period={:?}&from={}&to={}",
-                AggregationType::Avg,
+                "?agg_type=sum(avg)&period={:?}&from={}&to={}",
                 AggregationPeriod::Yearly,
                 t1,
                 Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0)

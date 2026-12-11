@@ -8,7 +8,8 @@ use crate::util::default_level_from_api_param;
 use crate::{
     EgressState,
     aggregations::{
-        Aggregation, AggregationPeriod, AggregationSpec, AggregationType, Metadata, get_aggregation,
+        Aggregation, AggregationPeriod, AggregationSpec, AggregationTypeNested, Metadata,
+        aggregation_type_nested, get_aggregation,
     },
     patchwork,
 };
@@ -21,7 +22,8 @@ pub const AGGREGATIONS_REQUESTS_RECEIVED: &str = "aggregations_requests_received
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct Params {
-    agg_type: AggregationType,
+    #[serde(deserialize_with = "aggregation_type_nested")]
+    agg_type: AggregationTypeNested,
     period: AggregationPeriod,
     // Need a param that adds an offset so that people can create aggregations from 23-23 for example
     offset_hours: Option<i64>,
@@ -52,6 +54,16 @@ async fn aggregation_handler(
 
     let open_conn = pools.open.get().await.map_err(internal)?;
     let restricted_conn = pools.restricted.get().await.map_err(internal)?;
+
+    // check if monthly or yearly, then need outer aggregation type
+    if (params.period == AggregationPeriod::Monthly || params.period == AggregationPeriod::Yearly)
+        && params.agg_type.outer.is_none()
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "if aggregating to monthly or yearly, then must specify a outer aggregation in agg_type".to_string(),
+        ));
+    }
 
     let level = default_level_from_api_param(level_table.clone(), params.level, param_id)
         .map_err(internal)?;

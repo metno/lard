@@ -21,7 +21,8 @@ use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, TimeZone, Timel
 use futures::{StreamExt, stream::FuturesOrdered};
 use itertools::Itertools;
 use pg_interval::Interval;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::str::FromStr;
 use tracing::warn;
 
 use crate::{
@@ -73,7 +74,7 @@ pub struct Metadata {
 pub struct AggregationSpec {
     pub label: patchwork::Label,
     pub period: AggregationPeriod,
-    pub agg_type: AggregationType,
+    pub agg_type: AggregationTypeNested,
     pub offset_hours: i64,
     pub accepted_qc: Vec<i32>,
     pub count_cutoff: bool,
@@ -81,7 +82,7 @@ pub struct AggregationSpec {
 
 // TODO: Will we actually stop doing the aggregations in the sql, and rather pull these
 // out into rust so as to keep the SQL part more generic / simpler?
-#[derive(Debug, Deserialize, Clone, Copy)]
+#[derive(Debug, PartialEq, Deserialize, Clone, Copy)]
 pub enum AggregationType {
     Max,
     Min,
@@ -92,6 +93,62 @@ pub enum AggregationType {
     // When using triggers these were calculated together with the max/min/avg,
     // and appear to rely on avg for the calculation, for example I believe GD17 would be something like:
     // GREATEST(0, 17 - AVG(COALESCE(data.corrected, data.original)))
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub struct AggregationTypeNested {
+    pub outer: Option<AggregationType>, // wrapping for monthyly / yearly
+    pub inner: AggregationType,         // sql level
+}
+
+impl FromStr for AggregationType {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_lowercase().as_str() {
+            "max" => Ok(Self::Max),
+            "min" => Ok(Self::Min),
+            "avg" | "mean" => Ok(Self::Avg), // also allow mean as alias?
+            "sum" => Ok(Self::Sum),
+            _ => Err(format!("Unknown aggregation: {s}")),
+        }
+    }
+}
+
+impl FromStr for AggregationTypeNested {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if let Some((outer, inner)) = s.split_once('(') {
+            let inner = inner
+                .strip_suffix(')')
+                .ok_or("Missing closing parenthesis")?;
+
+            if inner.contains(['(', ')']) {
+                return Err("Only one level of nesting is supported".into());
+            }
+
+            Ok(Self {
+                outer: Some(outer.trim().parse()?),
+                inner: inner.trim().parse()?,
+            })
+        } else {
+            Ok(Self {
+                outer: None,
+                inner: s.trim().parse()?,
+            })
+        }
+    }
+}
+
+// TODO: can this be moved to util (deserialize.rs)? Unsure since then have to import a type from here...
+pub fn aggregation_type_nested<'de, D>(des: D) -> Result<AggregationTypeNested, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let s = String::deserialize(des)?;
+    s.parse()
+        .map_err(|_| serde::de::Error::custom("invalid nested aggregation type"))
 }
 
 impl AggregationType {
@@ -379,7 +436,7 @@ pub async fn get_aggregation(
         // aggregate up to monthly or yearly from the daily data
         let aggregations_monthly_or_yearly = get_aggregation_yearly_or_monthly(
             aggregation_spec.period,
-            aggregation_spec.agg_type,
+            aggregation_spec.agg_type.outer.unwrap(),
             aggregation_spec.offset_hours,
             aggregations,
         )
@@ -522,7 +579,7 @@ async fn get_aggregation_sql(
                     GROUP BY time_bin
                     HAVING COUNT(*) >= {};
                     "#,
-            aggregation_spec.agg_type.as_str(),
+            aggregation_spec.agg_type.inner.as_str(),
             time_binning,
             min_count,
         )
